@@ -771,7 +771,7 @@ export function PracticePage() {
   const beatInBar = Math.floor(beat + 1e-6) % 4;
   const rangeEnd = tl.totalBeats;
   const ratePct = Math.round(rate * 100);
-  const currentBpm = Math.round(song.bpm * rate);
+  const currentBpm = mode === 'file' ? song.bpm : Math.round(song.bpm * rate);
   const showCountdown = countInLeft > 0 && mode === 'synth';
   const hitAcc = listenStats.total ? Math.round((listenStats.onTime / listenStats.total) * 100) : 0;
   const avgAbs = listenStats.total ? Math.round(listenStats.sumAbs / listenStats.total) : 0;
@@ -872,7 +872,7 @@ export function PracticePage() {
           <b>{song.title}</b>
         </div>
         <div className="practice-top-right">
-          <span className={'practice-tempo-badge' + (rate < 0.95 ? ' slow' : '')}>{currentBpm} bpm</span>
+          <span className={'practice-tempo-badge' + (mode === 'synth' && rate < 0.95 ? ' slow' : '')}>{currentBpm} bpm</span>
         </div>
       </header>
 
