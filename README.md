@@ -7,7 +7,8 @@
 
 ## Что внутри
 
-- `web/` — фронтенд: Vite + React + TypeScript, PWA (манифест, service worker, офлайн-кэш). Деплоится на GitHub Pages через `.github/workflows/deploy.yml`.
+- `web/` — фронтенд: Vite + React + TypeScript, PWA (манифест, service worker, офлайн-кэш).
+- `docs/` — собранная версия фронтенда, которую отдаёт GitHub Pages (ветка `main`, папка `/docs`). Обновляется командой `npm run build:pages` в `web/`.
 - `api/` — бэкенд на PHP 8.4 без зависимостей: аккаунты (email + пароль), синхронизация прогресса (LWW), практика, контент песен, админ-загрузка контента, отправка писем по SMTP. Работает на обычном nginx + PHP-FPM (SQLite-файл вне `www`).
 
 ## Возможности
@@ -25,8 +26,9 @@
 ```bash
 cd web
 npm install
-npm run dev      # http://localhost:5173/path-of-strings/
-npm run build    # typecheck + production build в web/dist
+npm run dev         # http://localhost:5173/path-of-strings/
+npm run build       # typecheck + production build в web/dist
+npm run build:pages # собрать и обновить ../docs для GitHub Pages
 ```
 
 Переменные окружения сборки:
