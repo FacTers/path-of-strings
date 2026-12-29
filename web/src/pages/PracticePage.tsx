@@ -1144,7 +1144,14 @@ export function PracticePage() {
                 <div className="tempo-top">
                   <span>Сдвиг караоке</span>
                   <span className="tempo-top-right">
-                    <button className={'calib-btn' + (calibrated ? ' on' : '')} onClick={() => setCalibOpen(true)} title="Подогнать караоке под начало и темп записи">
+                    <button
+                      className={'calib-btn' + (calibrated ? ' on' : '')}
+                      onClick={() => {
+                        if (playingRef.current) pausePlay(true);
+                        setCalibOpen(true);
+                      }}
+                      title="Подогнать караоке под начало и темп записи"
+                    >
                       <Icon name="tuner" size={13} /> {calibrated ? `Калибровка ${currentBpm} bpm` : 'Калибровка…'}
                     </button>
                     <b>
@@ -1207,10 +1214,17 @@ export function PracticePage() {
           </button>
         </div>
         <input ref={fileInputRef} type="file" accept="audio/*" className="visually-hidden" onChange={onPickFile} aria-label="Аудиофайл" />
-        {trackUrl && mode === 'file' && (
-          <audio ref={audioElRef} src={trackUrl} preload="auto" onEnded={() => (playingRef.current && !loopRef.current && modeRef.current === 'file' ? finishRun() : undefined)} />
-        )}
       </footer>
+
+      {trackUrl && (
+        <audio
+          ref={audioElRef}
+          src={trackUrl}
+          preload="auto"
+          playsInline
+          onEnded={() => (playingRef.current && !loopRef.current && modeRef.current === 'file' ? finishRun() : undefined)}
+        />
+      )}
 
       {pendingFile && (
         <Modal title="Что это за запись?" onClose={() => setPendingFile(null)}>
@@ -1239,7 +1253,16 @@ export function PracticePage() {
       {lyricsOpen && <LyricsModal song={song} onClose={() => setLyricsOpen(false)} />}
 
       {calibOpen && activeTrack && trackUrl && mode === 'file' && (
-        <SyncTrackModal song={song} track={activeTrack} url={trackUrl} onClose={() => setCalibOpen(false)} onSaved={applyCalibration} />
+        <SyncTrackModal
+          song={song}
+          track={activeTrack}
+          audioElRef={audioElRef}
+          onClose={() => {
+            audioElRef.current?.pause();
+            setCalibOpen(false);
+          }}
+          onSaved={applyCalibration}
+        />
       )}
     </div>
   );

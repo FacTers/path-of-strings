@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { updateTrackTiming, type LocalTrackMeta } from '../media';
 import { buildTimeline } from '../music/timeline';
 import { showToast } from '../store';
@@ -15,7 +15,8 @@ export function fmtClock(sec: number): string {
 interface Props {
   song: Song;
   track: LocalTrackMeta;
-  url: string;
+  /** The single persistent <audio> element of the practice screen (already unlocked by user gestures). */
+  audioElRef: RefObject<HTMLAudioElement | null>;
   onClose: () => void;
   onSaved: (meta: LocalTrackMeta) => void;
 }
@@ -25,7 +26,7 @@ interface Props {
  * якорь A — момент, когда звучит выбранная строка, якорь B — более поздняя строка.
  * По двум якорям вычисляются эффективный темп записи и сдвиг начала.
  */
-export function SyncTrackModal({ song, track, url, onClose, onSaved }: Props) {
+export function SyncTrackModal({ song, track, audioElRef, onClose, onSaved }: Props) {
   const tl = useMemo(() => buildTimeline(song, 'all'), [song]);
   const vocal = useMemo(() => tl.lines.filter((l) => l.text && l.lyricIndex >= 0), [tl]);
   const [lineA, setLineA] = useState<number>(vocal[0]?.index ?? 0);
@@ -37,23 +38,34 @@ export function SyncTrackModal({ song, track, url, onClose, onSaved }: Props) {
   const [dur, setDur] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    const a = audioRef.current;
+    mountedRef.current = true;
+    const a = audioElRef.current;
     if (!a) return;
-    const onTime = () => setTime(a.currentTime);
-    const onMeta = () => setDur(Number.isFinite(a.duration) ? a.duration : 0);
-    const onPlay = () => setPlaying(true);
-    const onPause = () => setPlaying(false);
+    const onTime = () => {
+      if (mountedRef.current) setTime(a.currentTime);
+    };
+    const onMeta = () => {
+      if (mountedRef.current) setDur(Number.isFinite(a.duration) ? a.duration : 0);
+    };
+    const onPlay = () => {
+      if (mountedRef.current) setPlaying(true);
+    };
+    const onPause = () => {
+      if (mountedRef.current) setPlaying(false);
+    };
     a.addEventListener('timeupdate', onTime);
     a.addEventListener('loadedmetadata', onMeta);
     a.addEventListener('durationchange', onMeta);
     a.addEventListener('play', onPlay);
     a.addEventListener('pause', onPause);
     a.addEventListener('ended', onPause);
-    if (a.readyState >= 1) onMeta();
+    setTime(a.currentTime);
+    if (a.readyState >= 1 && Number.isFinite(a.duration)) setDur(a.duration);
     return () => {
+      mountedRef.current = false;
       a.pause();
       a.removeEventListener('timeupdate', onTime);
       a.removeEventListener('loadedmetadata', onMeta);
@@ -62,32 +74,60 @@ export function SyncTrackModal({ song, track, url, onClose, onSaved }: Props) {
       a.removeEventListener('pause', onPause);
       a.removeEventListener('ended', onPause);
     };
-  }, []);
+  }, [audioElRef]);
 
-  const togglePlay = async () => {
-    const a = audioRef.current;
+  const playAudio = () => {
+    const a = audioElRef.current;
     if (!a) return;
     setError(null);
-    if (a.paused) {
-      try {
-        await a.play();
-      } catch {
-        setError('Не удалось запустить трек.');
-      }
-    } else {
-      a.pause();
+    try {
+      a.muted = false;
+      a.volume = 1;
+    } catch {
+      /* noop */
+    }
+    // Call play() synchronously inside the tap/click so iOS Safari treats it as a user gesture.
+    let p: Promise<void> | undefined;
+    try {
+      p = a.play();
+    } catch {
+      setError('Не удалось запустить трек. Нажми «Играть» ещё раз.');
+      return;
+    }
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        if (!mountedRef.current) return;
+        try {
+          a.load();
+        } catch {
+          /* noop */
+        }
+        setPlaying(false);
+        setError('Трек не запустился. Нажми «Играть» ещё раз (на iPhone проверь, что не включён переключатель «Без звука» и громкость не на нуле).');
+      });
     }
   };
 
-  const seek = (v: number) => {
-    const a = audioRef.current;
+  const togglePlay = () => {
+    const a = audioElRef.current;
     if (!a) return;
-    a.currentTime = v;
+    if (a.paused) playAudio();
+    else a.pause();
+  };
+
+  const seek = (v: number) => {
+    const a = audioElRef.current;
+    if (!a) return;
+    try {
+      a.currentTime = v;
+    } catch {
+      /* noop */
+    }
     setTime(v);
   };
 
   const capture = (which: 'A' | 'B') => {
-    const a = audioRef.current;
+    const a = audioElRef.current;
     if (!a) return;
     if (a.paused) {
       setError('Сначала включи трек кнопкой «Играть», а в нужный момент жми «Строка началась!».');
@@ -200,19 +240,20 @@ export function SyncTrackModal({ song, track, url, onClose, onSaved }: Props) {
     );
   };
 
+  const progressMax = dur > 0 ? dur : Math.max(100, time + 1);
+
   return (
     <Modal title="Синхронизация с треком" onClose={onClose} wide>
       <p className="modal-hint">
         Запись может начинаться с длинного вступления или идти в другом темпе, чем схема. Включи трек, поймай момент, когда зазвучит строка <b>A</b>, и нажми кнопку. Потом так же поймай строку <b>B</b> ближе к концу — приложение подстроит и начало, и темп. Если отметить только A, подстроится только начало.
       </p>
-      <audio ref={audioRef} src={url} preload="auto" />
 
       <div className="sync-player">
-        <button className="sync-play" onClick={() => void togglePlay()} aria-label={playing ? 'Пауза' : 'Играть'}>
+        <button className="sync-play" onClick={togglePlay} aria-label={playing ? 'Пауза' : 'Играть'}>
           <Icon name={playing ? 'pause' : 'play'} size={22} />
         </button>
         <div className="sync-progress">
-          <input type="range" min={0} max={dur || 100} step={0.1} value={Math.min(time, dur || 100)} onChange={(e) => seek(Number(e.target.value))} aria-label="Позиция в треке" />
+          <input type="range" min={0} max={progressMax} step={0.1} value={Math.min(time, progressMax)} onChange={(e) => seek(Number(e.target.value))} aria-label="Позиция в треке" />
           <div className="sync-time">
             <span>{fmtClock(time)}</span>
             <span>{dur ? fmtClock(dur) : '—'}</span>
@@ -220,10 +261,10 @@ export function SyncTrackModal({ song, track, url, onClose, onSaved }: Props) {
         </div>
       </div>
 
+      {error && <div className="form-error sync-error">{error}</div>}
+
       {renderAnchor('A')}
       {renderAnchor('B')}
-
-      {error && <div className="form-error">{error}</div>}
 
       <div className="modal-actions">
         <button className="link-btn small" onClick={() => void resetCalibration()}>
