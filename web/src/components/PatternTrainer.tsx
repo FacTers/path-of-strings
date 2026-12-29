@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { engine } from '../audio/engine';
-import { useApp } from '../store';
+import { showToast, useApp } from '../store';
 import type { Rhythm } from '../types';
 import { RhythmStrip } from './RhythmStrip';
 import { Icon } from './ui';
@@ -14,6 +14,9 @@ interface Props {
   note?: string;
 }
 
+// Only one trainer on the page can play at a time.
+let activeTrainerStop: (() => void) | null = null;
+
 export function PatternTrainer({ rhythm, chordOptions, defaultChord, capo = 0, baseBpm = 96, note }: Props) {
   const settings = useApp().data.settings;
   const [chord, setChord] = useState(defaultChord);
@@ -26,30 +29,52 @@ export function PatternTrainer({ rhythm, chordOptions, defaultChord, capo = 0, b
     engine.setVolumes(settings.accompVol ?? 0.8, settings.metronomeVol ?? 0.6);
   }, [settings.accompVol, settings.metronomeVol]);
 
-  const stop = () => {
+  const stop = useCallback(() => {
     const r = ref.current;
     r.active = false;
     window.clearInterval(r.timer);
     cancelAnimationFrame(r.raf);
     engine.stopAll();
+    if (activeTrainerStop === stopRef.current) activeTrainerStop = null;
     setPlaying(false);
     setActiveIdx(-1);
-  };
+  }, []);
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
 
-  const start = () => {
+  const start = useCallback(async () => {
+    if (activeTrainerStop && activeTrainerStop !== stopRef.current) activeTrainerStop();
+    activeTrainerStop = stopRef.current;
+
     const ctx = engine.ensure();
+    // iOS/Safari may keep a freshly created (or interrupted) AudioContext suspended;
+    // give resume() a chance to finish before scheduling the first beat.
+    try {
+      if (ctx.state !== 'running') {
+        await Promise.race([ctx.resume(), new Promise((resolve) => setTimeout(resolve, 500))]);
+      }
+    } catch {
+      /* noop */
+    }
+    if (ctx.state !== 'running') {
+      showToast('Звук ещё не включился — нажми «Играть» ещё раз (на iPhone проверь переключатель «Без звука»)', 'info');
+    }
     const r = ref.current;
     r.active = true;
     setPlaying(true);
+
     const steps = rhythm.steps;
     const totalSteps = steps.length;
     const totalBeats = rhythm.bars * 4;
-    const t0 = ctx.currentTime + 0.12;
+    const t0 = ctx.currentTime + 0.14;
     let nextLoop = t0;
     let step = 0;
     let beat = 0;
+    // The visual metronome runs on performance.now(), so it animates even if audio is temporarily unavailable.
+    const uiStart = performance.now() + 130;
+
     r.timer = window.setInterval(() => {
-      if (!r.active) return;
+      if (!r.active || ctx.state !== 'running') return;
       const now = ctx.currentTime;
       const horizon = now + 0.22;
       const stepDur = 60 / (baseBpm * r.rate) / rhythm.res;
@@ -76,25 +101,31 @@ export function PatternTrainer({ rhythm, chordOptions, defaultChord, capo = 0, b
         } else break;
       }
     }, 50);
+
     const ui = () => {
       if (!r.active) return;
       const stepDur = 60 / (baseBpm * r.rate) / rhythm.res;
-      const el = ctx.currentTime - t0;
+      const el = (performance.now() - uiStart) / 1000;
       if (el < 0) setActiveIdx(-1);
       else setActiveIdx(Math.floor(el / stepDur + 1e-6) % totalSteps);
       r.raf = requestAnimationFrame(ui);
     };
     r.raf = requestAnimationFrame(ui);
-  };
+  }, [baseBpm, capo, rhythm]);
 
-  useEffect(() => () => stop(), []);
+  useEffect(
+    () => () => {
+      stopRef.current();
+    },
+    [],
+  );
 
   const changeRate = (v: number) => {
     setRate(v);
     ref.current.rate = v;
     if (ref.current.active) {
       stop();
-      window.setTimeout(() => start(), 40);
+      window.setTimeout(() => void start(), 40);
     }
   };
 
@@ -110,7 +141,7 @@ export function PatternTrainer({ rhythm, chordOptions, defaultChord, capo = 0, b
           <div className="trainer-title">{rhythm.name}</div>
           {note && <div className="trainer-note">{note}</div>}
         </div>
-        <button className={'btn ' + (playing ? 'btn-ghost' : 'btn-primary') + ' btn-round'} onClick={() => (playing ? stop() : start())} aria-label={playing ? 'Остановить' : 'Играть'}>
+        <button className={'btn ' + (playing ? 'btn-ghost' : 'btn-primary') + ' btn-round'} onClick={() => (playing ? stop() : void start())} aria-label={playing ? 'Остановить' : 'Играть'}>
           <Icon name={playing ? 'pause' : 'play'} size={22} />
           <span>{playing ? 'Стоп' : 'Играть'}</span>
         </button>

@@ -494,7 +494,20 @@ export function PracticePage() {
       }
 
       const ctx = engine.ensure();
+      engine.preferPlaybackSession();
       engine.setVolumes(settingsRef.current.accompVol ?? 0.8, settingsRef.current.metronomeVol ?? 0.6);
+      if (ctx.state !== 'running') {
+        try {
+          await Promise.race([ctx.resume(), new Promise((resolve) => setTimeout(resolve, 500))]);
+        } catch {
+          /* noop */
+        }
+        if ((ctx.state as string) !== 'running') {
+          setPlaying(false);
+          showToast('Звук ещё не включился — нажми «Играть» ещё раз (на iPhone проверь переключатель «Без звука»)', 'info');
+          return;
+        }
+      }
       const rangeEnd = t.totalBeats;
       let startAt = fromBeat !== undefined ? fromBeat : pausedBeatRef.current;
       if (startAt >= rangeEnd - 0.01 || startAt < 0) startAt = 0;

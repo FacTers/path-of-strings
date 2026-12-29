@@ -107,10 +107,28 @@ export class GuitarEngine {
       this.metroOut.connect(ctx.destination);
       this.comp.connect(ctx.destination);
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    // iOS/Safari may report "suspended" or the non-standard "interrupted" after phone calls,
+    // app switches or microphone use — always try to resume unless the context is already running.
+    if (this.ctx.state !== 'running') {
+      try {
+        void this.ctx.resume().catch(() => undefined);
+      } catch {
+        /* noop */
+      }
     }
     return this.ctx;
+  }
+
+  /** Route Web Audio as media playback on iOS so the hardware silent switch does not mute lessons. */
+  preferPlaybackSession() {
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type?: string } };
+      if (nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      /* not supported */
+    }
   }
 
   setVolumes(accompVol: number, metronomeVol: number) {

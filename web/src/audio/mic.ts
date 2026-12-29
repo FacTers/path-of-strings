@@ -26,7 +26,7 @@ export async function openMic(sharedCtx?: AudioContext): Promise<MicSession> {
     video: false,
   });
   const ctx = sharedCtx ?? makeAudioContext();
-  if (ctx.state === 'suspended') {
+  if (ctx.state !== 'running') {
     try {
       await ctx.resume();
     } catch {
