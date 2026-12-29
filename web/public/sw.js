@@ -1,5 +1,5 @@
 /* Path of Strings — service worker (offline shell) */
-const VERSION = 'pos-v1.0.3';
+const VERSION = 'pos-v1.0.4';
 const SHELL = [
   './',
   './index.html',

@@ -10,7 +10,12 @@ export interface LocalTrackMeta {
   name: string;
   size: number;
   createdAt: number;
+  /** Calibrated audio time (seconds) at which timeline beat 0 sounds. */
   offsetSec: number;
+  /** Effective timeline tempo for this recording (bpm); 0/undefined = use the chart tempo. */
+  bpmEff?: number;
+  /** Small manual fine-tune added to offsetSec by the "Сдвиг" slider. */
+  nudgeSec?: number;
 }
 
 export interface LocalTrackRecord extends LocalTrackMeta {
@@ -113,7 +118,10 @@ export async function getTrack(id: string): Promise<LocalTrackRecord | null> {
   }
 }
 
-export async function updateTrackOffset(id: string, offsetSec: number): Promise<void> {
+export type TrackTimingPatch = Partial<Pick<LocalTrackMeta, 'offsetSec' | 'bpmEff' | 'nudgeSec'>>;
+
+/** Updates one or more timing fields (calibration, nudge) of a stored phonogram. */
+export async function updateTrackTiming(id: string, patch: TrackTimingPatch): Promise<LocalTrackMeta | null> {
   const db = await openDb();
   try {
     const tx = db.transaction(STORE, 'readwrite');
@@ -123,11 +131,16 @@ export async function updateTrackOffset(id: string, offsetSec: number): Promise<
       req.onsuccess = () => resolve(req.result as LocalTrackRecord | undefined);
       req.onerror = () => reject(req.error ?? new Error('Ошибка чтения'));
     });
-    if (rec) {
-      rec.offsetSec = offsetSec;
-      store.put(rec);
+    if (!rec) {
+      await txDone(tx);
+      return null;
     }
+    if (patch.offsetSec !== undefined) rec.offsetSec = patch.offsetSec;
+    if (patch.bpmEff !== undefined) rec.bpmEff = patch.bpmEff;
+    if (patch.nudgeSec !== undefined) rec.nudgeSec = patch.nudgeSec;
+    store.put(rec);
     await txDone(tx);
+    return stripBlob(rec);
   } finally {
     db.close();
   }

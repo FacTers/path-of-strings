@@ -5,6 +5,7 @@ import { OnsetDetector, openMic, type MicSession } from '../audio/mic';
 import { ChordDiagram, Icon, Modal, Spinner } from '../components/ui';
 import { LyricsModal } from '../components/LyricsModal';
 import { RhythmStrip } from '../components/RhythmStrip';
+import { SyncTrackModal } from '../components/SyncTrackModal';
 import { friendlyMicError } from '../components/Tuner';
 import {
   TRACK_LABELS,
@@ -13,7 +14,7 @@ import {
   getTrack,
   listTracks,
   saveTrack,
-  updateTrackOffset,
+  updateTrackTiming,
   type LocalTrackMeta,
   type TrackLabel,
 } from '../media';
@@ -105,7 +106,10 @@ export function PracticePage() {
   const [pendingFile, setPendingFile] = useState<{ file: File; name: string; size: number } | null>(null);
   const [savingTrack, setSavingTrack] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [calibOpen, setCalibOpen] = useState(false);
   const [offsetSec, setOffsetSec] = useState(0);
+  const [bpmEff, setBpmEff] = useState(0);
+  const [nudgeSec, setNudgeSec] = useState(0);
   const [listenOn, setListenOn] = useState(false);
   const [micState, setMicState] = useState<'off' | 'starting' | 'on' | 'error'>('off');
   const [micError, setMicError] = useState<string | null>(null);
@@ -144,6 +148,10 @@ export function PracticePage() {
   metroRef.current = metroOn;
   const offsetRef = useRef(offsetSec);
   offsetRef.current = offsetSec;
+  const bpmEffRef = useRef(bpmEff);
+  bpmEffRef.current = bpmEff;
+  const nudgeRef = useRef(nudgeSec);
+  nudgeRef.current = nudgeSec;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -229,7 +237,8 @@ export function PracticePage() {
       const audio = audioElRef.current;
       const s = schedRef.current;
       if (!audio) return 0;
-      let b = Math.max(0, (audio.currentTime - offsetRef.current) * (sn.bpm / 60));
+      const effBpm = bpmEffRef.current > 0 ? bpmEffRef.current : sn.bpm;
+      let b = Math.max(0, (audio.currentTime - (offsetRef.current + nudgeRef.current)) * (effBpm / 60));
       if (s && s.rangeEnd > 0) {
         if (s.loop) {
           const len = s.rangeEnd - s.rangeStart;
@@ -404,8 +413,10 @@ export function PracticePage() {
       if (!audio) return;
       const rawSec = audio.currentTime;
       if (s.loop) {
-        const loopEndSec = beatToSec(s.rangeEnd, sn.bpm) + offsetRef.current;
-        const loopStartSec = beatToSec(s.rangeStart, sn.bpm) + offsetRef.current;
+        const effBpm = bpmEffRef.current > 0 ? bpmEffRef.current : sn.bpm;
+        const off = offsetRef.current + nudgeRef.current;
+        const loopEndSec = (s.rangeEnd * 60) / effBpm + off;
+        const loopStartSec = (s.rangeStart * 60) / effBpm + off;
         if (rawSec >= loopEndSec && loopEndSec > loopStartSec) {
           audio.currentTime = Math.max(0, loopStartSec);
         }
@@ -464,7 +475,8 @@ export function PracticePage() {
         let startAt = fromBeat !== undefined ? fromBeat : pausedBeatRef.current;
         if (startAt >= rangeEnd - 0.01 || startAt < 0) startAt = 0;
         try {
-          audio.currentTime = Math.max(0, beatToSec(startAt, sn.bpm) + offsetRef.current);
+          const effBpm = bpmEffRef.current > 0 ? bpmEffRef.current : sn.bpm;
+          audio.currentTime = Math.max(0, (startAt * 60) / effBpm + offsetRef.current + nudgeRef.current);
           await audio.play();
         } catch {
           showToast('Не удалось запустить аудиофайл', 'error');
@@ -639,6 +651,11 @@ export function PracticePage() {
     modeRef.current = 'synth';
     setOffsetSec(0);
     offsetRef.current = 0;
+    setBpmEff(0);
+    bpmEffRef.current = 0;
+    setNudgeSec(0);
+    nudgeRef.current = 0;
+    setCalibOpen(false);
   }, [resetPosition]);
 
   const selectTrack = useCallback(
@@ -658,6 +675,10 @@ export function PracticePage() {
         setActiveTrackId(track.id);
         setOffsetSec(rec.offsetSec || 0);
         offsetRef.current = rec.offsetSec || 0;
+        setBpmEff(rec.bpmEff || 0);
+        bpmEffRef.current = rec.bpmEff || 0;
+        setNudgeSec(rec.nudgeSec || 0);
+        nudgeRef.current = rec.nudgeSec || 0;
         setMode('file');
         modeRef.current = 'file';
       } catch {
@@ -682,7 +703,7 @@ export function PracticePage() {
         const meta = await saveTrack(songRef.current.id, label, pendingFile.file);
         setTracks((prev) => [...prev.filter((t) => t.id !== meta.id), meta].sort((a, b) => a.createdAt - b.createdAt));
         setPendingFile(null);
-        showToast(`Запись «${TRACK_LABELS[label].short}» сохранена на этом устройстве. Нажми «Играть» — караоке синхронизируется с ней.`, 'success');
+        showToast(`Запись «${TRACK_LABELS[label].short}» сохранена на устройстве. Если строки не совпадают с записью — нажми «Калибровка…» внизу и отметь строки A и B.`, 'success');
         await selectTrack(meta);
       } catch {
         showToast('Не удалось сохранить файл в памяти устройства', 'error');
@@ -707,14 +728,37 @@ export function PracticePage() {
     [activeTrackId, selectSynth],
   );
 
-  const changeOffset = useCallback(
+  const changeNudge = useCallback(
     (v: number) => {
       if (playingRef.current) pausePlay(true);
-      offsetRef.current = v;
-      setOffsetSec(v);
-      if (activeTrackId) void updateTrackOffset(activeTrackId, v).catch(() => undefined);
+      nudgeRef.current = v;
+      setNudgeSec(v);
+      if (activeTrackId) void updateTrackTiming(activeTrackId, { nudgeSec: v }).catch(() => undefined);
     },
     [activeTrackId, pausePlay],
+  );
+
+  const applyCalibration = useCallback(
+    (meta: LocalTrackMeta) => {
+      setTracks((prev) => prev.map((t) => (t.id === meta.id ? meta : t)));
+      if (activeTrackId === meta.id) {
+        hardStop();
+        pausedBeatRef.current = 0;
+        setBeat(0);
+        setFinished(false);
+        setListenStats(EMPTY_STATS);
+        const base = meta.offsetSec || 0;
+        const be = meta.bpmEff || 0;
+        const nu = meta.nudgeSec || 0;
+        offsetRef.current = base;
+        setOffsetSec(base);
+        bpmEffRef.current = be;
+        setBpmEff(be);
+        nudgeRef.current = nu;
+        setNudgeSec(nu);
+      }
+    },
+    [activeTrackId, hardStop],
   );
 
   /* ---------------- mic listening ---------------- */
@@ -862,7 +906,9 @@ export function PracticePage() {
   const beatInBar = Math.floor(beat + 1e-6) % 4;
   const rangeEnd = tl.totalBeats;
   const ratePct = Math.round(rate * 100);
-  const currentBpm = mode === 'file' ? song.bpm : Math.round(song.bpm * rate);
+  const currentBpm = mode === 'file' ? Math.round(bpmEff > 0 ? bpmEff : song.bpm) : Math.round(song.bpm * rate);
+  const activeTrack = tracks.find((t) => t.id === activeTrackId) ?? null;
+  const calibrated = mode === 'file' && (bpmEff > 0 || Math.abs(offsetSec) > 0.05);
   const showCountdown = countInLeft > 0 && mode === 'synth';
   const hitAcc = listenStats.total ? Math.round((listenStats.onTime / listenStats.total) * 100) : 0;
   const avgAbs = listenStats.total ? Math.round(listenStats.sumAbs / listenStats.total) : 0;
@@ -1097,19 +1143,24 @@ export function PracticePage() {
               <>
                 <div className="tempo-top">
                   <span>Сдвиг караоке</span>
-                  <b>
-                    {offsetSec > 0 ? '+' : ''}
-                    {offsetSec.toFixed(1)} с
-                  </b>
+                  <span className="tempo-top-right">
+                    <button className={'calib-btn' + (calibrated ? ' on' : '')} onClick={() => setCalibOpen(true)} title="Подогнать караоке под начало и темп записи">
+                      <Icon name="tuner" size={13} /> {calibrated ? `Калибровка ${currentBpm} bpm` : 'Калибровка…'}
+                    </button>
+                    <b>
+                      {nudgeSec > 0 ? '+' : ''}
+                      {nudgeSec.toFixed(1)} с
+                    </b>
+                  </span>
                 </div>
                 <input
                   type="range"
-                  min={-10}
-                  max={10}
-                  step={0.1}
-                  value={offsetSec}
-                  onChange={(e) => changeOffset(Number(e.target.value))}
-                  aria-label="Сдвиг караоке относительно трека"
+                  min={-5}
+                  max={5}
+                  step={0.05}
+                  value={nudgeSec}
+                  onChange={(e) => changeNudge(Number(e.target.value))}
+                  aria-label="Точный сдвиг караоке относительно трека"
                 />
               </>
             )}
@@ -1186,6 +1237,10 @@ export function PracticePage() {
       )}
 
       {lyricsOpen && <LyricsModal song={song} onClose={() => setLyricsOpen(false)} />}
+
+      {calibOpen && activeTrack && trackUrl && mode === 'file' && (
+        <SyncTrackModal song={song} track={activeTrack} url={trackUrl} onClose={() => setCalibOpen(false)} onSaved={applyCalibration} />
+      )}
     </div>
   );
 }
