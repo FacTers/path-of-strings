@@ -2,10 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { engine } from '../audio/engine';
 import { OnsetDetector, openMic, type MicSession } from '../audio/mic';
-import { ChordDiagram, Icon, Spinner } from '../components/ui';
+import { ChordDiagram, Icon, Modal, Spinner } from '../components/ui';
+import { LyricsModal } from '../components/LyricsModal';
 import { RhythmStrip } from '../components/RhythmStrip';
 import { friendlyMicError } from '../components/Tuner';
-import { chordWordIndex, mapLyricsToSong } from '../music/lyrics';
+import {
+  TRACK_LABELS,
+  deleteTrack,
+  formatBytes,
+  getTrack,
+  listTracks,
+  saveTrack,
+  updateTrackOffset,
+  type LocalTrackMeta,
+  type TrackLabel,
+} from '../media';
+import { chordWordIndex, countLyricLines, mapLyricsToSong } from '../music/lyrics';
 import {
   beatToSec,
   buildTimeline,
@@ -87,7 +99,12 @@ export function PracticePage() {
   const [countInLeft, setCountInLeft] = useState(0);
   const [finished, setFinished] = useState(false);
   const [mode, setMode] = useState<'synth' | 'file'>('synth');
-  const [audioFile, setAudioFile] = useState<{ url: string; name: string } | null>(null);
+  const [tracks, setTracks] = useState<LocalTrackMeta[]>([]);
+  const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
+  const [trackUrl, setTrackUrl] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<{ file: File; name: string; size: number } | null>(null);
+  const [savingTrack, setSavingTrack] = useState(false);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
   const [offsetSec, setOffsetSec] = useState(0);
   const [listenOn, setListenOn] = useState(false);
   const [micState, setMicState] = useState<'off' | 'starting' | 'on' | 'error'>('off');
@@ -148,6 +165,19 @@ export function PracticePage() {
       .catch(() => {
         if (alive && !cached) setLoadError(true);
       });
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
+  /* ---------------- local phonograms (plus / minus / beat) ---------------- */
+  useEffect(() => {
+    let alive = true;
+    listTracks(id)
+      .then((list) => {
+        if (alive) setTracks(list);
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
@@ -573,58 +603,106 @@ export function PracticePage() {
     if (schedRef.current) schedRef.current.loop = next;
   }, []);
 
-  const switchMode = useCallback(
-    (next: 'synth' | 'file') => {
-      if (next === modeRef.current) return;
-      hardStop();
-      pausedBeatRef.current = 0;
-      setBeat(0);
-      setFinished(false);
-      setListenStats(EMPTY_STATS);
-      setMode(next);
-      modeRef.current = next;
-    },
-    [hardStop],
-  );
-
-  const onPickFile = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      hardStop();
-      if (offsetUrlRef.current) URL.revokeObjectURL(offsetUrlRef.current);
-      const url = URL.createObjectURL(file);
-      offsetUrlRef.current = url;
-      setAudioFile({ url, name: file.name });
-      setOffsetSec(0);
-      offsetRef.current = 0;
-      setBeat(0);
-      pausedBeatRef.current = 0;
-      setFinished(false);
-      setMode('file');
-      modeRef.current = 'file';
-      showToast('Трек загружен. Нажми «Играть» — караоке пойдёт по сетке песни', 'success');
-    },
-    [hardStop],
-  );
-
-  const removeFile = useCallback(() => {
+  const resetPosition = useCallback(() => {
     hardStop();
+    pausedBeatRef.current = 0;
+    lastLineRef.current = -1;
+    setBeat(0);
+    setFinished(false);
+    setListenStats(EMPTY_STATS);
+  }, [hardStop]);
+
+  const selectSynth = useCallback(() => {
+    if (modeRef.current === 'synth') return;
+    resetPosition();
     if (audioElRef.current) audioElRef.current.pause();
     if (offsetUrlRef.current) {
       URL.revokeObjectURL(offsetUrlRef.current);
       offsetUrlRef.current = null;
     }
-    setAudioFile(null);
+    setTrackUrl(null);
+    setActiveTrackId(null);
     setMode('synth');
     modeRef.current = 'synth';
     setOffsetSec(0);
     offsetRef.current = 0;
-    pausedBeatRef.current = 0;
-    setBeat(0);
-    setFinished(false);
-  }, [hardStop]);
+  }, [resetPosition]);
+
+  const selectTrack = useCallback(
+    async (track: LocalTrackMeta) => {
+      resetPosition();
+      try {
+        const rec = await getTrack(track.id);
+        if (!rec) {
+          showToast('Запись не найдена в памяти устройства', 'error');
+          return;
+        }
+        if (audioElRef.current) audioElRef.current.pause();
+        if (offsetUrlRef.current) URL.revokeObjectURL(offsetUrlRef.current);
+        const url = URL.createObjectURL(rec.blob);
+        offsetUrlRef.current = url;
+        setTrackUrl(url);
+        setActiveTrackId(track.id);
+        setOffsetSec(rec.offsetSec || 0);
+        offsetRef.current = rec.offsetSec || 0;
+        setMode('file');
+        modeRef.current = 'file';
+      } catch {
+        showToast('Не удалось открыть запись', 'error');
+      }
+    },
+    [resetPosition],
+  );
+
+  const onPickFile = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPendingFile({ file, name: file.name, size: file.size });
+  }, []);
+
+  const confirmPendingFile = useCallback(
+    async (label: TrackLabel) => {
+      if (!pendingFile || !songRef.current || savingTrack) return;
+      setSavingTrack(true);
+      try {
+        const meta = await saveTrack(songRef.current.id, label, pendingFile.file);
+        setTracks((prev) => [...prev.filter((t) => t.id !== meta.id), meta].sort((a, b) => a.createdAt - b.createdAt));
+        setPendingFile(null);
+        showToast(`Запись «${TRACK_LABELS[label].short}» сохранена на этом устройстве. Нажми «Играть» — караоке синхронизируется с ней.`, 'success');
+        await selectTrack(meta);
+      } catch {
+        showToast('Не удалось сохранить файл в памяти устройства', 'error');
+      } finally {
+        setSavingTrack(false);
+      }
+    },
+    [pendingFile, savingTrack, selectTrack],
+  );
+
+  const removeTrack = useCallback(
+    async (track: LocalTrackMeta) => {
+      try {
+        await deleteTrack(track.id);
+      } catch {
+        /* ignore */
+      }
+      setTracks((prev) => prev.filter((t) => t.id !== track.id));
+      if (activeTrackId === track.id) selectSynth();
+      showToast(`Запись «${TRACK_LABELS[track.label].short}» удалена с устройства`, 'info');
+    },
+    [activeTrackId, selectSynth],
+  );
+
+  const changeOffset = useCallback(
+    (v: number) => {
+      if (playingRef.current) pausePlay(true);
+      offsetRef.current = v;
+      setOffsetSec(v);
+      if (activeTrackId) void updateTrackOffset(activeTrackId, v).catch(() => undefined);
+    },
+    [activeTrackId, pausePlay],
+  );
 
   /* ---------------- mic listening ---------------- */
   const onOnsetRef = useRef<(audioTime: number) => void>(() => undefined);
@@ -962,7 +1040,12 @@ export function PracticePage() {
               </button>
             ))}
           </div>
-          {hint && <div className="lyrics-hint">{hint}</div>}
+          <div className="lyrics-hint">
+            <span>{userLines ? 'Текст синхронизирован с аккаунтом' : `В караоке короткие подсказки. Вставь свой текст песни (${countLyricLines(song)} строк) — сохранится в аккаунте.`}</span>
+            <button className="link-btn small" onClick={() => setLyricsOpen(true)}>
+              <Icon name="edit" size={13} /> {userLines ? 'Изменить текст' : 'Вставить текст'}
+            </button>
+          </div>
           <div className="lyrics-scroll" ref={lyricsBoxRef}>
             {tl.lines.map((ln) => {
               const isCurrent = ln.index === activeLineIdx;
@@ -1012,12 +1095,7 @@ export function PracticePage() {
                   max={10}
                   step={0.1}
                   value={offsetSec}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (playingRef.current) pausePlay(true);
-                    offsetRef.current = v;
-                    setOffsetSec(v);
-                  }}
+                  onChange={(e) => changeOffset(Number(e.target.value))}
                   aria-label="Сдвиг караоке относительно трека"
                 />
               </>
@@ -1026,50 +1104,75 @@ export function PracticePage() {
         </div>
 
         <div className="controls-options">
-          {mode === 'synth' ? (
+          <button className={'opt-chip' + (mode === 'synth' ? ' on' : '')} onClick={selectSynth} title="Синтезированный аккомпанемент и метроном">
+            <Icon name="music" size={15} /> Синтез
+          </button>
+          {tracks.map((t) => (
+            <span key={t.id} className={'track-chip' + (activeTrackId === t.id ? ' on' : '')}>
+              <button
+                className="track-chip-main"
+                onClick={() => (activeTrackId === t.id ? selectSynth() : void selectTrack(t))}
+                title={`${TRACK_LABELS[t.label].full} · ${t.name}`}
+              >
+                {TRACK_LABELS[t.label].short}
+                <i>{t.name.length > 16 ? t.name.slice(0, 15) + '…' : t.name}</i>
+              </button>
+              <button className="track-chip-x" onClick={() => void removeTrack(t)} aria-label={`Удалить запись ${TRACK_LABELS[t.label].short}`} title="Удалить запись с устройства">
+                <Icon name="close" size={12} />
+              </button>
+            </span>
+          ))}
+          <button className="opt-chip add-track" onClick={() => fileInputRef.current?.click()} title="Добавить свою фонограмму: плюс, минус или бит. Файл останется на этом устройстве">
+            <Icon name="upload" size={15} /> + Плюс / минус / бит
+          </button>
+          {mode === 'synth' && (
             <>
-              <button className={'opt-chip' + (accompOn ? ' on' : '')} onClick={() => setAccompOn((v) => !v)} title="Синтезированный аккомпанемент">
-                <Icon name="music" size={15} /> Аккомпанемент
+              <button className={'opt-chip' + (accompOn ? ' on' : '')} onClick={() => setAccompOn((v) => !v)} title="Звук синтезированной гитары">
+                Гитара
               </button>
               <button className={'opt-chip' + (metroOn ? ' on' : '')} onClick={() => setMetroOn((v) => !v)} title="Метроном">
                 <Icon name="metronome" size={15} /> Метроном
               </button>
-            </>
-          ) : (
-            <span className="opt-file">
-              <Icon name="file" size={15} /> {audioFile?.name}
-              <button className="opt-x" onClick={removeFile} aria-label="Убрать файл">
-                <Icon name="close" size={14} />
+              <button className={'opt-chip' + ((settings.countIn ?? true) ? ' on' : '')} onClick={() => updateSettings({ countIn: !(settings.countIn ?? true) })} title="Отсчёт перед началом">
+                Отсчёт
               </button>
-            </span>
+            </>
           )}
           <button className={'opt-chip' + (listenOn ? ' on listen' : '')} onClick={() => void toggleListen()} title="Слушать микрофон в наушниках: ритм и попадание в долю">
             <Icon name="headphones" size={15} /> {micState === 'starting' ? 'Включаю микрофон…' : listenOn ? 'Прослушивание вкл.' : 'Слушать в наушниках'}
           </button>
-          {mode === 'synth' && (
-            <button className={'opt-chip' + ((settings.countIn ?? true) ? ' on' : '')} onClick={() => updateSettings({ countIn: !(settings.countIn ?? true) })} title="Отсчёт перед началом">
-              Отсчёт
-            </button>
-          )}
-          {mode === 'synth' && !audioFile && (
-            <button className="opt-chip" onClick={() => fileInputRef.current?.click()} title="Играть под свой аудиофайл">
-              <Icon name="upload" size={15} /> Свой трек
-            </button>
-          )}
-          {mode === 'file' && (
-            <button className="opt-chip" onClick={() => switchMode('synth')}>
-              <Icon name="music" size={15} /> Аккомпанемент
-            </button>
-          )}
-          {audioFile && mode === 'synth' && (
-            <button className="opt-chip" onClick={() => switchMode('file')}>
-              <Icon name="file" size={15} /> Мой трек
-            </button>
-          )}
         </div>
         <input ref={fileInputRef} type="file" accept="audio/*" className="visually-hidden" onChange={onPickFile} aria-label="Аудиофайл" />
-        {audioFile && <audio ref={audioElRef} src={audioFile.url} preload="auto" onEnded={() => (playingRef.current && !loopRef.current && modeRef.current === 'file' ? finishRun() : undefined)} />}
+        {trackUrl && mode === 'file' && (
+          <audio ref={audioElRef} src={trackUrl} preload="auto" onEnded={() => (playingRef.current && !loopRef.current && modeRef.current === 'file' ? finishRun() : undefined)} />
+        )}
       </footer>
+
+      {pendingFile && (
+        <Modal title="Что это за запись?" onClose={() => setPendingFile(null)}>
+          <p className="modal-hint">
+            <b>{pendingFile.name}</b> · {formatBytes(pendingFile.size)}
+            <br />
+            Файл сохранится только в памяти этого устройства (не загружается на сервер) и будет доступен для этой песни в любой момент — в том числе офлайн.
+          </p>
+          <div className="track-pick-list">
+            {(Object.keys(TRACK_LABELS) as TrackLabel[]).map((l) => (
+              <button key={l} className="track-pick" disabled={savingTrack} onClick={() => void confirmPendingFile(l)}>
+                <b>{TRACK_LABELS[l].full}</b>
+                <span>{TRACK_LABELS[l].hint}</span>
+              </button>
+            ))}
+          </div>
+          <div className="modal-actions">
+            <span className="flex-1" />
+            <button className="btn btn-ghost" onClick={() => setPendingFile(null)}>
+              Отмена
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {lyricsOpen && <LyricsModal song={song} onClose={() => setLyricsOpen(false)} />}
     </div>
   );
 }

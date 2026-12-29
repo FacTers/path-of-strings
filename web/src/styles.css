@@ -3544,6 +3544,117 @@ input[type='range'] {
   }
 }
 
+/* --------------------------------------------------------------------------
+   Local phonograms (plus / minus / beat) & lyrics hint
+   -------------------------------------------------------------------------- */
+
+.lyrics-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.lyrics-hint .link-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.track-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.track-chip.on {
+  background: var(--amber-soft);
+  border-color: rgba(255, 179, 71, 0.45);
+}
+
+.track-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px 6px 11px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.track-chip.on .track-chip-main {
+  color: var(--amber);
+}
+
+.track-chip-main i {
+  font-style: normal;
+  font-weight: 600;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.track-chip-x {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 28px;
+  color: var(--dim);
+  padding-right: 6px;
+}
+
+.track-chip-x:hover {
+  color: var(--bad);
+}
+
+.opt-chip.add-track {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.track-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.track-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.04);
+  transition: all 0.15s;
+}
+
+.track-pick:hover:not(:disabled) {
+  border-color: rgba(255, 179, 71, 0.5);
+  background: var(--amber-soft);
+}
+
+.track-pick:disabled {
+  opacity: 0.6;
+}
+
+.track-pick b {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.track-pick span {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

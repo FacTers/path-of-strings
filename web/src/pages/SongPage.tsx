@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Icon, Modal, Pill, Spinner, Stars, ChordDiagram } from '../components/ui';
+import { Icon, Pill, Spinner, Stars, ChordDiagram } from '../components/ui';
+import { LyricsModal } from '../components/LyricsModal';
 import { buildTimeline } from '../music/timeline';
 import { countLyricLines } from '../music/lyrics';
-import { loadSong, peekSong, setCheck, setLyrics, setSongStatus, showToast, toggleFavorite, useApp } from '../store';
+import { loadSong, peekSong, setCheck, setSongStatus, toggleFavorite, useApp } from '../store';
 import type { Song, SongStatus } from '../types';
 
 const STATUS_OPTIONS: { value: SongStatus; label: string }[] = [
@@ -25,7 +26,6 @@ export function SongPage() {
   const [song, setSong] = useState<Song | null>(() => peekSong(id));
   const [error, setError] = useState<string | null>(null);
   const [lyricsOpen, setLyricsOpen] = useState(false);
-  const [lyricsDraft, setLyricsDraft] = useState('');
 
   useEffect(() => {
     let alive = true;
@@ -79,17 +79,6 @@ export function SongPage() {
   const totalChecks = song.sections.length * SECTION_ITEMS.length;
   const doneChecks = Object.values(prog?.checks || {}).filter(Boolean).length;
   const status = prog?.status ?? null;
-  const openLyrics = () => {
-    setLyricsDraft(storedLyrics);
-    setLyricsOpen(true);
-  };
-  const saveLyrics = () => {
-    setLyrics(id, lyricsDraft);
-    setLyricsOpen(false);
-    const lines = countLyricLines(song);
-    showToast(lyricsDraft.trim() ? 'Текст сохранён и появится в караоке' : 'Текст удалён', 'success');
-    void lines;
-  };
 
   const practiceHref = (sectionId?: string) => `/practice/${song.id}${sectionId ? `?s=${sectionId}` : ''}`;
   const allChords = song.chordsUsed || [];
@@ -177,7 +166,7 @@ export function SongPage() {
       <section className="song-block">
         <div className="block-head">
           <h2>Текст для караоке</h2>
-          <button className="btn btn-ghost btn-sm" onClick={openLyrics}>
+          <button className="btn btn-ghost btn-sm" onClick={() => setLyricsOpen(true)}>
             <Icon name="edit" size={16} /> {storedLyrics ? 'Изменить текст' : 'Вставить текст песни'}
           </button>
         </div>
@@ -268,43 +257,7 @@ export function SongPage() {
         </p>
       )}
 
-      {lyricsOpen && (
-      <Modal title="Текст песни для караоке" onClose={() => setLyricsOpen(false)} wide>
-        <p className="modal-hint">
-          Вставь текст песни: одна строка = одна строка караоке. Служебные пометки в квадратных скобках вроде [Куплет] можно не убирать — приложение их пропустит. В этой песне {lyricInfo} вокальных строк.
-        </p>
-        <textarea
-          className="lyrics-textarea"
-          value={lyricsDraft}
-          onChange={(e) => setLyricsDraft(e.target.value)}
-          placeholder={'Вставь сюда текст песни…\nКаждая строка — с новой строки.'}
-          rows={14}
-          spellCheck={false}
-        />
-        <div className="modal-actions">
-          {storedLyrics && (
-            <button
-              className="btn btn-danger-ghost"
-              onClick={() => {
-                setLyrics(id, '');
-                setLyricsOpen(false);
-                showToast('Текст удалён', 'info');
-              }}
-            >
-              Удалить текст
-            </button>
-          )}
-          <span className="flex-1" />
-          <button className="btn btn-ghost" onClick={() => setLyricsOpen(false)}>
-            Отмена
-          </button>
-          <button className="btn btn-primary" onClick={saveLyrics}>
-            Сохранить
-          </button>
-        </div>
-        <p className="modal-fine">Текст хранится в твоём аккаунте и виден только тебе. Пожалуйста, используй его для личной практики.</p>
-      </Modal>
-      )}
+      {lyricsOpen && <LyricsModal song={song} onClose={() => setLyricsOpen(false)} />}
     </div>
   );
 }
